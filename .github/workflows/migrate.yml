@@ -45,7 +45,7 @@ jobs:
 
           done = []
           failed = []
-          with ThreadPoolExecutor(max_workers=8) as ex:
+          with ThreadPoolExecutor(max_workers=12) as ex:
               futs = {ex.submit(download, p): p[0] for p in pairs}
               for fut in as_completed(futs):
                   try:
@@ -63,7 +63,7 @@ jobs:
           files = [str(work / a) for a, _ in sorted(done)]
           for i in range(0, len(files), 10):
               chunk = files[i:i+10]
-              cmd = ["gh", "release", "upload", "queue-v1", "--clobber"] + chunk
+              cmd = ["gh", "release", "upload", "queue-v1", "-R", "luminous121951/media-staging", "--clobber"] + chunk
               subprocess.check_call(cmd)
               print(f"Uploaded {min(i+10, len(files))}/{len(files)}", flush=True)
           print("MIGRATION COMPLETE!", flush=True)
