@@ -1,0 +1,70 @@
+name: Migrate Staging Assets
+on:
+  workflow_dispatch:
+    inputs:
+      manifest_b64:
+        description: "gzip+base64 asset|url list"
+        required: true
+        type: string
+permissions:
+  contents: write
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download from Cloudinary and upload to Release queue-v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_B64: ${{ inputs.manifest_b64 }}
+        run: |
+          python3 - <<'PY'
+          import base64, gzip, os, pathlib, subprocess, urllib.request
+          from concurrent.futures import ThreadPoolExecutor, as_completed
+
+          raw = gzip.decompress(base64.b64decode(os.environ["MANIFEST_B64"])).decode()
+          pairs = [line.split("|", 1) for line in raw.splitlines() if "|" in line]
+          print(f"Total assets to migrate: {len(pairs)}", flush=True)
+          work = pathlib.Path("/tmp/mig")
+          work.mkdir(exist_ok=True)
+
+          def download(pair):
+              asset, url = pair
+              dest = work / asset
+              req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+              with urllib.request.urlopen(req, timeout=180) as r, open(dest, "wb") as f:
+                  expected = int(r.headers.get("Content-Length") or 0)
+                  while True:
+                      chunk = r.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      f.write(chunk)
+              actual = dest.stat().st_size
+              if actual <= 0 or (expected and actual != expected):
+                  raise RuntimeError(f"Size mismatch for {asset}: got {actual}, expected {expected}")
+              return asset, actual
+
+          done = []
+          failed = []
+          with ThreadPoolExecutor(max_workers=8) as ex:
+              futs = {ex.submit(download, p): p[0] for p in pairs}
+              for fut in as_completed(futs):
+                  try:
+                      asset, sz = fut.result()
+                      done.append((asset, sz))
+                  except Exception as e:
+                      failed.append((futs[fut], str(e)))
+          print(f"Downloaded: {len(done)}, Failed: {len(failed)}", flush=True)
+          for a, err in failed:
+              print(f"  DL FAIL {a}: {err}", flush=True)
+          if failed:
+              raise SystemExit(1)
+
+          # Upload in chunks of 10 sequentially to avoid release API races
+          files = [str(work / a) for a, _ in sorted(done)]
+          for i in range(0, len(files), 10):
+              chunk = files[i:i+10]
+              cmd = ["gh", "release", "upload", "queue-v1", "--clobber"] + chunk
+              subprocess.check_call(cmd)
+              print(f"Uploaded {min(i+10, len(files))}/{len(files)}", flush=True)
+          print("MIGRATION COMPLETE!", flush=True)
+          PY
